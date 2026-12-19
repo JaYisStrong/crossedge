@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "config_version": "v2-risk-phase2",
+  "bankroll_usd": 50.0,
+  "max_order_fraction": 0.01,
+  "max_concurrent_exposure_fraction": 0.04,
+  "max_daily_loss_fraction": 0.02,
+  "max_weekly_drawdown_fraction": 0.05,
+  "price_rounding": "conservative"
+}

@@ -682,6 +682,39 @@ class SQLiteStore:
             [clean[c] for c in cols],
         )
 
+    def record_settlement(self, record: dict[str, Any]) -> None:
+        """Persist one shared settlement-engine result (paper ledger)."""
+        required = ("settlement_id", "market_id", "settlement_timestamp",
+                    "settlement_model", "reference_source", "outcome",
+                    "verified", "data_quality_status")
+        if any(key not in record or record[key] is None for key in required):
+            raise ValueError("settlement record missing required fields")
+        columns = [
+            "settlement_id", "market_id", "settlement_timestamp",
+            "settlement_model", "reference_source", "strike",
+            "reference_value", "outcome", "verified", "data_quality_status",
+            "raw_observations_json", "created_at",
+        ]
+        values = [record.get(name) for name in columns]
+        values[columns.index("settlement_timestamp")] = _sql_time(
+            record["settlement_timestamp"]
+        )
+        values[columns.index("verified")] = int(bool(record["verified"]))
+        raw = record.get("raw_observations_json")
+        if isinstance(raw, (dict, list)):
+            raw = json_text(raw)
+        values[columns.index("raw_observations_json")] = raw
+        created = record.get("created_at")
+        values[columns.index("created_at")] = (
+            _sql_time(created) if created is not None else None
+        )
+        placeholders = ", ".join("?" for _ in columns)
+        self._write(
+            f"INSERT OR REPLACE INTO settlements({', '.join(columns)}) "
+            f"VALUES ({placeholders})",
+            values,
+        )
+
     def close(self) -> None:
         with self._lock:
             if self._conn is not None:

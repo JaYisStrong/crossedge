@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "config_version": "v2-settlement-phase2",
+  "model": "twap60_final_window",
+  "reference_source": "chainlink_btc_usd",
+  "window_seconds": 60.0,
+  "max_gap_seconds": 2.0,
+  "boundary_tolerance_seconds": 1.0,
+  "equality_resolves_up": true,
+  "admit_provisional_legacy": true,
+  "model_verified": true,
+  "reference_source_verified": true
+}
