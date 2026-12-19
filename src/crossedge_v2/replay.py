@@ -13,6 +13,7 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import re
 from dataclasses import dataclass
 from datetime import date as date_type, datetime, timezone
 from pathlib import Path
@@ -35,6 +36,7 @@ RTDS_TOPIC_CHANNELS = {
     "crypto_prices_twap_thirty": "chainlink_twap30",
 }
 _RTDS_CHANNELS = frozenset(RTDS_TOPIC_CHANNELS.values())
+_RECV_TS_RE = re.compile(r'^\s*\{\s*"recv_ts"\s*:\s*([0-9.eE+-]+)')
 
 
 class ReplayError(ValueError):
@@ -309,16 +311,56 @@ class RawEnvelope:
     metadata: dict[str, Any]
 
 
+def _cutoff_seconds(value: Any, field: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ReplayError(f"{field} must be timezone-aware")
+        return value.timestamp()
+    try:
+        return _epoch_seconds(value, field).timestamp()
+    except ReplayError:
+        raise
+    except Exception as exc:
+        raise ReplayError(f"{field}: invalid timestamp") from exc
+
+
 def iter_raw_envelopes(
     path: str | Path, guard: HoldoutGuard, date: str,
+    *,
+    start_timestamp: Any = None,
+    end_timestamp: Any = None,
 ) -> Iterator[RawEnvelope]:
+    """Yield raw envelopes, optionally inside a half-open causal time range.
+
+    Lines outside the range are skipped by their envelope receive timestamp
+    without being JSON-parsed, which keeps bounded training replay cheap while
+    the holdout guard is still enforced before the archive path is opened.
+    """
     guard.require_allowed(date)
+    start = _cutoff_seconds(start_timestamp, "start_timestamp")
+    end = _cutoff_seconds(end_timestamp, "end_timestamp")
+    if start is not None and end is not None and end < start:
+        raise ReplayError("end_timestamp must not precede start_timestamp")
     archive_path = Path(path)
     with gzip.open(archive_path, "rt", encoding="utf-8") as handle:
         for line_number, line in enumerate(handle, start=1):
             text = line.strip()
             if not text:
                 continue
+            if start is not None or end is not None:
+                match = _RECV_TS_RE.match(text)
+                if match is not None:
+                    try:
+                        received_seconds = float(match.group(1))
+                    except ValueError:
+                        received_seconds = None
+                    if received_seconds is not None:
+                        if start is not None and received_seconds < start:
+                            continue
+                        if end is not None and received_seconds >= end:
+                            break
             try:
                 envelope = json.loads(text)
             except json.JSONDecodeError as exc:
@@ -365,9 +407,15 @@ class ClobReplayMessage:
 
 def iter_clob_messages(
     path: str | Path, guard: HoldoutGuard, date: str,
+    *,
+    start_timestamp: Any = None,
+    end_timestamp: Any = None,
 ) -> Iterator[ClobReplayMessage]:
     guard.require_allowed(date)
-    for envelope in iter_raw_envelopes(path, guard, date):
+    for envelope in iter_raw_envelopes(
+        path, guard, date,
+        start_timestamp=start_timestamp, end_timestamp=end_timestamp,
+    ):
         if envelope.event is not None or envelope.raw is None:
             continue
         raw = envelope.raw
@@ -420,6 +468,7 @@ class ReplayBookState:
     def __init__(self) -> None:
         self._books: dict[str, dict[str, dict[float, float]]] = {}
         self.last_trades: dict[str, tuple[float, float]] = {}
+        self.tick_sizes: dict[str, float] = {}
 
     def _book(self, asset_id: str) -> dict[str, dict[float, float]]:
         return self._books.setdefault(
@@ -490,6 +539,21 @@ class ReplayBookState:
                 else:
                     book[price] = size
             return
+        if event_type == "tick_size_change":
+            asset_id = payload.get("asset_id")
+            if not isinstance(asset_id, str) or not asset_id:
+                raise ReplayError("tick_size_change missing asset_id")
+            new_tick = _clob_number(payload.get("new_tick_size"), "new_tick_size")
+            old_tick = payload.get("old_tick_size")
+            if old_tick is not None:
+                _clob_number(old_tick, "old_tick_size")
+            if new_tick <= 0.0 or new_tick > 1.0:
+                raise ReplayError("new_tick_size must be in (0, 1]")
+            if asset_id in self.tick_sizes \
+                    and self.tick_sizes[asset_id] != new_tick:
+                raise ReplayError("tick_size_change does not match prior tick")
+            self.tick_sizes[asset_id] = new_tick
+            return
         if event_type == "last_trade_price":
             asset_id = payload.get("asset_id")
             if not isinstance(asset_id, str) or not asset_id:
@@ -512,6 +576,9 @@ class ReplayBookState:
     def best_ask(self, asset_id: str) -> float | None:
         asks = self._books.get(asset_id, {}).get("asks", {})
         return min(asks) if asks else None
+
+    def tick_size(self, asset_id: str) -> float | None:
+        return self.tick_sizes.get(asset_id)
 
     def levels(self, asset_id: str) -> dict[str, dict[float, float]]:
         book = self._books.get(asset_id)

@@ -297,3 +297,51 @@ def test_replay_rejects_malformed_rtds_update_and_invalid_clob_side(tmp_path):
     )
     with pytest.raises(ReplayError):
         ReplayBookState().apply(msg)
+
+
+def test_raw_envelope_range_skips_without_parsing_outside_and_stays_causal(tmp_path):
+    guard = _guard(tmp_path)
+    paths = storage_paths(tmp_path / "v2")
+    base = 1789430400.0
+    lines = [
+        _clob_line(base + 1.0, {"event_type": "book", "asset_id": "a",
+                                "bids": [], "asks": []}),
+        _clob_line(base + 2.0, {"event_type": "book", "asset_id": "b",
+                                "bids": [], "asks": []}),
+        _clob_line(base + 3.0, {"event_type": "book", "asset_id": "c",
+                                "bids": [], "asks": []}),
+        _clob_line(base + 4.0, {"event_type": "book", "asset_id": "d",
+                                "bids": [], "asks": []}),
+    ]
+    path = _write_archive(paths, "2026-09-15", "BTC_clob", lines)
+    start = datetime.fromtimestamp(base + 2.0, tz=timezone.utc)
+    end = datetime.fromtimestamp(base + 4.0, tz=timezone.utc)
+    selected = list(iter_raw_envelopes(
+        path, guard, "2026-09-15", start_timestamp=start, end_timestamp=end
+    ))
+    assert [item.line_number for item in selected] == [2, 3]
+    assert [item.raw["asset_id"] for item in selected] == ["b", "c"]
+    # The holdout guard is checked before the path is opened.
+    with pytest.raises(PermissionError):
+        list(iter_raw_envelopes(
+            path, guard, "2026-11-02", start_timestamp=start, end_timestamp=end
+        ))
+
+
+def test_book_state_applies_tick_size_change_without_treating_it_as_depth(tmp_path):
+    guard = _guard(tmp_path)
+    paths = storage_paths(tmp_path / "v2")
+    base = 1789430400.0
+    tick = {
+        "event_type": "tick_size_change", "asset_id": "tokA", "market": "m1",
+        "old_tick_size": "0.01", "new_tick_size": "0.001",
+        "timestamp": str(int((base + 1) * 1000)),
+    }
+    path = _write_archive(paths, "2026-09-15", "BTC_clob", [
+        _clob_line(base + 1.0, tick),
+    ])
+    books = ReplayBookState()
+    for message in iter_clob_messages(path, guard, "2026-09-15"):
+        books.apply(message)
+    assert books.tick_size("tokA") == pytest.approx(0.001)
+    assert books.levels("tokA") == {"bids": {}, "asks": {}}

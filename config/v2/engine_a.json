@@ -1,0 +1,19 @@
+{
+  "ladder_step": "A1",
+  "min_edge": 0.02,
+  "max_spread": 0.08,
+  "min_top_depth": 5.0,
+  "max_disagreement": 0.35,
+  "maker_margin": 0.01,
+  "inventory_skew": 0.0,
+  "inventory": 0.0,
+  "min_fill_probability": 0.05,
+  "execution_mode": "maker",
+  "max_entry_price": 0.9,
+  "calibration_min_observations": 100,
+  "calibration_confidence": 0.95,
+  "taker_depth_fraction": 0.5,
+  "slippage_per_share": 0.0,
+  "adverse_selection_per_share": 0.0,
+  "model_version": "engine-a-v1"
+}

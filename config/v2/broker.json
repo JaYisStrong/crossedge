@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "config_version": "v2-broker-phase3",
+  "latency_ms": 500.0,
+  "queue_model": "conservative",
+  "queue_fraction": 1.0,
+  "cancellation_uncertainty_shares": 2.0,
+  "maker_fee_per_share": 0.0,
+  "min_order_size": 5.0,
+  "tick_size": 0.01,
+  "max_order_lifetime_seconds": 60.0,
+  "max_active_orders_per_market": 2,
+  "max_exposure_usd": 2.0,
+  "enforce_exposure_limit": false
+}

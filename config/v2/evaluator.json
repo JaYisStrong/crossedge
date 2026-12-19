@@ -1,0 +1,10 @@
+{
+  "bootstrap_iterations": 1000,
+  "bootstrap_seed": 7,
+  "confidence": 0.95,
+  "min_fills": 400,
+  "min_days": 10,
+  "ece_bins": 10,
+  "engine_b_config_budget": 12,
+  "engine_a_config_budget": 12
+}

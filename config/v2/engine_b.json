@@ -1,0 +1,22 @@
+{
+  "min_remaining_seconds": 10.0,
+  "max_remaining_seconds": 60.0,
+  "absolute_min_remaining_seconds": 5.0,
+  "min_abs_z": 1.5,
+  "min_edge": 0.02,
+  "max_spread": 0.08,
+  "min_top_depth": 5.0,
+  "max_entry_price": 0.9,
+  "min_probability": 0.0,
+  "max_probability": 1.0,
+  "tail_mode": "gaussian",
+  "tail_volatility_multiplier": 1.0,
+  "student_t_df": 6.0,
+  "calibration_min_observations": 100,
+  "calibration_confidence": 0.95,
+  "execution_mode": "taker",
+  "taker_depth_fraction": 0.5,
+  "slippage_per_share": 0.0,
+  "adverse_selection_per_share": 0.0,
+  "model_version": "engine-b-v1"
+}

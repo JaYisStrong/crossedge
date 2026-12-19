@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "config_version": "v2-features-phase3",
+  "windows": [1, 5, 15, 30, 60],
+  "ewma_lambda": 0.94,
+  "ema_span": 20,
+  "zscore_window": 60,
+  "trade_window_seconds": 60.0,
+  "max_feed_age_seconds": 5.0,
+  "initial_phase_end_seconds": 180.0,
+  "selective_phase_end_seconds": 240.0,
+  "market_duration_seconds": 300.0,
+  "closing_window_seconds": 60.0,
+  "obi_levels": 1,
+  "require_book": false,
+  "eps": 1e-12
+}
