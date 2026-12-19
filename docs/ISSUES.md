@@ -1,7 +1,7 @@
 # CrossEdge v2.0 Open Issues — Phase 0
 
 - **Opened:** 2026-12-19 UTC
-- **Status:** awaiting user decisions. No package code has been written.
+- **Status:** **resolved by user decisions on 2026-12-19 UTC** (Phase 1 implementation in progress). The original questions are preserved below; the applied resolutions are in "Phase 1 decision resolutions" at the end of this file. No legacy code, data, or reports have been altered.
 - These are the data, metadata, and scope ambiguities that Section 0.3 of `docs/MASTER_SPEC_V2.md` says to stop on and document. Proposed resolutions are recommendations only; none has been applied to code or data.
 
 ---
@@ -160,3 +160,22 @@ Confirm the v2.0 policy: run unit-share research as primary with explicit non-ex
 **Proposed resolution**
 
 Implement B1 in the new package exactly from the spec's continuous-time formula (and derive/verify the pre-window general case). Verify against a fine-grid or exact Gaussian Monte Carlo under explicit stated approximations; document discretization error and tolerance. Retain legacy `analysis/twap_model.py` and reports as untouched historical artifacts, not as the authoritative v2.0 pricer. **Question:** approve this migration decision before Phase 4.
+
+---
+
+## Phase 1 decision resolutions (2026-12-19 UTC)
+
+The user approved Phase 0 and issued the following binding resolutions for the seven decisions. They are applied to `docs/PREREGISTRATION.md` v1.0 and govern all later phases.
+
+| Issue | Status | Approved resolution and implementation consequence |
+|---|---|---|
+| **ISSUE-001** (raw CLOB archives) | **Resolved — option A** | **Raw CLOB policy (D2):** re-download raw `BTC_clob` archives for non-holdout training dates `2026-09-15..19` and `2026-11-28`, preserve them in new v2 raw-archive storage with provenance/checksums/line-count validation, and verify labels and book depth from raw source. Never overwrite or delete legacy raw/parsed files. |
+| **ISSUE-002** (holdout / split) | **Resolved** | **Holdout seal (D3):** `2026-11-01..27` remains strictly sealed until final evaluation. Phase 1 uses only non-holdout dates and all v2 entry points use a fail-closed guard. Pre-registration is recorded in `docs/PREREGISTRATION.md` v1.0; final-test thresholds freeze before holdout access. |
+| **ISSUE-003** (historical rule text) | **Resolved — D4 applies** | **Legacy markets (D4):** retain legacy markets in training with `provisional_start_ref=True`, 60-second Chainlink TWAP start rule, equality resolves Up (`W_T >= K`). Report stratified metrics for the provisional legacy stratum alongside verified markets; do not silently pool them into the verified headline result. |
+| **ISSUE-004** (live Chainlink unavailable) | **Resolved as scope constraint** | **Engine B oracle scope (D5):** public-only; Engine B uses a 60-second rolling TWAP proxy synthesized from public Binance + Coinbase spot streams plus a strict spot-vs-TWAP strike-agreement filter. The proxy is not a settlement source; archived Chainlink remains the settlement reference, and unavailable real-time settlement data yields `DATA_INVALID` without substituting spot feeds. |
+| **ISSUE-005** (close timestamp source) | **Resolved — D1** | **Source hierarchy:** Gamma API exact round close timestamp (`endDate`, validated against slug epoch + 300s) is authoritative. CLOB `end_date_iso` is banned from close-time and settlement-deadline calculations; preserve both raw payloads and log disagreements. |
+| **ISSUE-006** (legacy CLOB base fee) | **Resolved — D1** | **Source hierarchy:** Gamma `feeSchedule` plus verified docs formula (per exponent) is authoritative. CLOB legacy `maker_base_fee`/`taker_base_fee` values (observed as `1000`) are banned from fee calculations. Preserve raw CLOB payloads and log disagreements. |
+| **ISSUE-007** ($50 budget / minimums) | **Resolved — D6** | **Sizing and risk policy:** output both the 1-share unit-edge research table and a $50 bankroll executable-size risk report enforcing the 5-share minimum order size and 0.01 tick size (fetched per market) plus risk caps. Log non-executable orders; never reduce minimums, never treat paper fills as live-realizable. The legacy 1% per-order cap ($0.50) remains a hard gate for the executable-size report. |
+| **ISSUE-008** (B1 formula) | **Resolved — D7** | **B1 model formula:** replace legacy `analysis/twap_model.py` B1 variance/z-score conventions with the v2.0 spec formula and verify via Monte Carlo tests before use. Legacy `analysis/twap_model.py`, its tests, and reports remain untouched historical artifacts. |
+
+Additional issue discovered while applying D1/D5: live Chainlink streaming remains unavailable under public-only access; this is carried as an explicit runtime limitation and labeled in reports rather than worked around with credential access or spot substitution.
