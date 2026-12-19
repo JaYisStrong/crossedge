@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "config_version": "v2.0-phase1",
+  "holdout_path": "config/holdout.json",
+  "storage": {
+    "data_root": "data/v2",
+    "parquet_flush_seconds": 30.0,
+    "parquet_batch_size": 5000
+  },
+  "clock": {
+    "ntp_servers": [
+      "time.apple.com",
+      "time.cloudflare.com",
+      "pool.ntp.org"
+    ],
+    "ntp_port": 123,
+    "timeout_seconds": 2.0,
+    "interval_seconds": 300.0,
+    "offset_warning_ms": 250.0
+  },
+  "feed": {
+    "stall_seconds": 30.0,
+    "reconnect_base_seconds": 1.0,
+    "reconnect_max_seconds": 30.0,
+    "heartbeat_seconds": 15.0,
+    "discovery_interval_seconds": 30.0,
+    "coverage_interval_seconds": 86400.0
+  },
+  "endpoints": {
+    "binance_ws": "wss://stream.binance.com:9443/stream?streams=btcusdt@bookTicker/btcusdt@aggTrade",
+    "coinbase_ws": "wss://ws-feed.exchange.coinbase.com",
+    "polymarket_clob_ws": "wss://ws-subscriptions-clob.polymarket.com/ws/market",
+    "gamma_events_url": "https://gamma-api.polymarket.com/events",
+    "chainlink_mode": "historical_replay_only_live_unavailable",
+    "chainlink_live_enabled": false
+  }
+}
