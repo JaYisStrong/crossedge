@@ -1,0 +1,24 @@
+{
+  "confirmed_utc": "2026-11-29",
+  "question": "Is the start reference for BTC 5m Up/Down the 60s Chainlink TWAP at t=0 rather than a spot print?",
+  "method": "Prediction = (60s Chainlink TWAP at window end) >= (candidate start value); equality counts Up. Actual outcome from public Gamma outcomePrices for each resolved market. Raw RTDS payload timestamps used, not receive times.",
+  "additional_training_days": ["2026-09-21", "2026-09-22", "2026-09-23"],
+  "holdout_dates_touched": false,
+  "additional_three_days": {
+    "windows_used": 860,
+    "windows_excluded": 4,
+    "spot_start_match_rate": 0.926744,
+    "twap_start_match_rate": 0.997674,
+    "definition_disagreements": 63,
+    "twap_correct_in_disagreements": 62,
+    "spot_correct_in_disagreements": 1
+  },
+  "combined_with_initial_five_days": {
+    "windows_used": 2287,
+    "spot_start_matches": 2110,
+    "spot_start_match_rate": 0.922606,
+    "twap_start_matches": 2282,
+    "twap_start_match_rate": 0.997814
+  },
+  "conclusion": "60s TWAP start reference confirmed on 8 training days; adopt S0 = 60s Chainlink TWAP at window start for modelling. Five residual mismatches are near-equality (sub-$1) cases with 1-2s observation offsets."
+}

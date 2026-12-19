@@ -1,0 +1,6 @@
+httpx
+websockets
+pyarrow
+duckdb
+pytest
+huggingface_hub
