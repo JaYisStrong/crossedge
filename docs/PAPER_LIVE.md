@@ -22,7 +22,7 @@ cd /Users/johnpaulculala/crossedge
 .venv/bin/streamlit run dashboard/pages/2_Paper_live.py
 ```
 
-The page opens `data/v2/paper_live.sqlite` with `mode=ro` and `PRAGMA query_only=ON`; it never writes.
+The page auto-refreshes every 2 seconds, opens `data/v2/paper_live.sqlite` with `mode=ro`, and sets `PRAGMA query_only=ON`; it never writes.
 
 ## Behavior
 

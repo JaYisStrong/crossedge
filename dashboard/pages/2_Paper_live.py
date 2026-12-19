@@ -1,4 +1,4 @@
-"""Read-only Streamlit view of paper-live observation.
+"""Read-only, auto-refreshing Streamlit view of paper-live observation.
 
 The page opens the paper-live SQLite database with ``mode=ro`` and sets
 ``PRAGMA query_only=ON``.  It never writes to the database, Parquet, or JSONL
@@ -86,54 +86,66 @@ st.caption(
 db_path, status_path = _paths()
 if not db_path.is_file():
     st.warning(f"Paper-live database not found yet: {db_path}")
-    st.info("Start scripts/paper_live.py first, then refresh this page.")
+    st.info("Start the paper-live runner first, then this page will refresh.")
     st.stop()
 
-connection = _connect_ro(db_path)
-try:
-    sessions = _frame(connection, "SELECT * FROM live_sessions ORDER BY started_at DESC LIMIT 5")
-    windows = _frame(connection, "SELECT * FROM window_sessions ORDER BY updated_at DESC LIMIT 5")
-    statuses = _frame(connection, "SELECT * FROM status_events ORDER BY id DESC LIMIT 80")
-    predictions = _frame(connection, "SELECT * FROM predictions ORDER BY timestamp DESC LIMIT 40")
-    fills = _frame(connection, "SELECT * FROM fills ORDER BY fill_timestamp DESC LIMIT 40")
-    markouts = _frame(connection, "SELECT * FROM markouts ORDER BY recorded_at DESC LIMIT 60")
-finally:
-    connection.close()
 
-st.subheader("Session and current window")
-left, right = st.columns(2)
-with left:
-    st.dataframe(sessions, use_container_width=True, hide_index=True)
-with right:
-    st.dataframe(windows, use_container_width=True, hide_index=True)
+@st.fragment(run_every="2s")
+def live_tab() -> None:
+    connection = _connect_ro(db_path)
+    try:
+        sessions = _frame(connection,
+                          "SELECT * FROM live_sessions ORDER BY started_at DESC LIMIT 5")
+        windows = _frame(connection,
+                         "SELECT * FROM window_sessions ORDER BY updated_at DESC LIMIT 5")
+        statuses = _frame(connection,
+                          "SELECT * FROM status_events ORDER BY id DESC LIMIT 80")
+        predictions = _frame(connection,
+                             "SELECT * FROM predictions ORDER BY timestamp DESC LIMIT 40")
+        fills = _frame(connection,
+                       "SELECT * FROM fills ORDER BY fill_timestamp DESC LIMIT 40")
+        markouts = _frame(connection,
+                          "SELECT * FROM markouts ORDER BY recorded_at DESC LIMIT 60")
+    finally:
+        connection.close()
 
-st.subheader("Engine A vs Engine B")
-col_a, col_b = st.columns(2)
-for column, engine in ((col_a, "A"), (col_b, "B")):
-    detail = _latest_detail(statuses, engine)
-    with column:
-        st.markdown(f"### Engine {engine}")
-        if not detail:
-            st.info("Waiting for a decision.")
-            continue
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Probability", f"{detail.get('probability_up')}")
-        m2.metric("Fair value", f"{detail.get('fair_value')}")
-        m3.metric("Exec edge", f"{detail.get('execution_adjusted_edge')}")
-        st.write("Decision:", detail.get("action") or detail.get("decision") or "-")
-        reasons = detail.get("reasons") or []
-        st.write("NO_TRADE reasons:", ", ".join(str(x) for x in reasons) or "-")
-        st.json(detail.get("gates") or {})
+    st.subheader("Session and current window")
+    left, right = st.columns(2)
+    with left:
+        st.dataframe(sessions, use_container_width=True, hide_index=True)
+    with right:
+        st.dataframe(windows, use_container_width=True, hide_index=True)
 
-st.subheader("Recent predictions")
-st.dataframe(predictions, use_container_width=True, hide_index=True)
+    st.subheader("Engine A vs Engine B")
+    col_a, col_b = st.columns(2)
+    for column, engine in ((col_a, "A"), (col_b, "B")):
+        detail = _latest_detail(statuses, engine)
+        with column:
+            st.markdown(f"### Engine {engine}")
+            if not detail:
+                st.info("Waiting for a decision.")
+                continue
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Probability", f"{detail.get('probability_up')}")
+            m2.metric("Fair value", f"{detail.get('fair_value')}")
+            m3.metric("Exec edge", f"{detail.get('execution_adjusted_edge')}")
+            st.write("Decision:", detail.get("action") or detail.get("decision") or "-")
+            reasons = detail.get("reasons") or []
+            st.write("NO_TRADE reasons:", ", ".join(str(x) for x in reasons) or "-")
+            st.json(detail.get("gates") or {})
 
-st.subheader("Paper fills and markouts")
-fill_col, mark_col = st.columns(2)
-with fill_col:
-    st.dataframe(fills, use_container_width=True, hide_index=True)
-with mark_col:
-    st.dataframe(markouts, use_container_width=True, hide_index=True)
+    st.subheader("Recent predictions")
+    st.dataframe(predictions, use_container_width=True, hide_index=True)
 
-with st.expander("Latest JSONL status stream"):
-    st.json(_tail_jsonl(status_path))
+    st.subheader("Paper fills and markouts")
+    fill_col, mark_col = st.columns(2)
+    with fill_col:
+        st.dataframe(fills, use_container_width=True, hide_index=True)
+    with mark_col:
+        st.dataframe(markouts, use_container_width=True, hide_index=True)
+
+    with st.expander("Latest JSONL status stream"):
+        st.json(_tail_jsonl(status_path))
+
+
+live_tab()
