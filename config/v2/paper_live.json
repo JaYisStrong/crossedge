@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "config_version": "v2-paper-live-phase8",
+  "mode": "paper_live_observation",
+  "recorder_pid_file": "data/v2_recorder.pid",
+  "sqlite_path": "data/v2/paper_live.sqlite",
+  "parquet_root": "data/v2/paper_live/parquet",
+  "status_jsonl": "data/v2/paper_live_status.jsonl",
+  "discovery_interval_seconds": 15.0,
+  "decision_interval_seconds": 1.0,
+  "latency_ms": 500.0,
+  "queue_model": "conservative",
+  "queue_fraction": 1.0,
+  "cancellation_uncertainty_shares": 2.0,
+  "maker_margin": 0.01,
+  "min_edge": 0.02,
+  "max_spread": 0.08,
+  "min_top_depth": 5.0,
+  "max_feed_age_seconds": 5.0,
+  "markout_horizons_seconds": [1, 5, 30],
+  "proxy_window_seconds": 60.0,
+  "strike_agreement_tolerance": 0.0025,
+  "status_refresh_seconds": 1.0,
+  "max_runtime_seconds": 28800.0,
+  "endpoints": {
+    "gamma_events_url": "https://gamma-api.polymarket.com/events",
+    "polymarket_clob_ws": "wss://ws-subscriptions-clob.polymarket.com/ws/market",
+    "binance_ws": "wss://stream.binance.com:9443/stream?streams=btcusdt@bookTicker/btcusdt@aggTrade",
+    "coinbase_ws": "wss://ws-feed.exchange.coinbase.com"
+  }
+}
