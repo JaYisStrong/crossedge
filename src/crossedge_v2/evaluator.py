@@ -593,24 +593,33 @@ def _head_to_head(
         differences_by_day, iterations=config.bootstrap_iterations,
         seed=config.bootstrap_seed + 1, confidence=config.confidence,
     )
-    if lower is not None and lower > 0.0:
+    day_blocks = len(differences_by_day)
+    if day_blocks < 2:
+        # A one-day bootstrap resamples the same block and has a degenerate
+        # interval; it cannot support a winner claim.
+        conclusion = "neither"
+        note = (
+            "fewer than two independent day blocks; no winner may be named"
+        )
+    elif lower is not None and lower > 0.0:
         conclusion = "A"
+        note = "day-block bootstrap CI excludes zero in favor of A"
     elif upper is not None and upper < 0.0:
         conclusion = "B"
+        note = "day-block bootstrap CI excludes zero in favor of B"
     else:
         conclusion = "neither"
+        note = "day-block bootstrap CI contains zero"
     all_values = [value for values in differences_by_day.values()
                   for value in values]
     return {
         "paired_predictions": len(common),
+        "day_blocks": day_blocks,
         "mean_brier_difference": sum(all_values) / len(all_values),
         "brier_difference_ci": [lower, upper] if lower is not None else None,
         "difference_definition": "Brier(B) - Brier(A); negative favors B",
         "conclusion": conclusion,
-        "note": (
-            "A or B is named only when the day-block bootstrap CI excludes "
-            "zero; otherwise neither"
-        ),
+        "note": note,
     }
 
 

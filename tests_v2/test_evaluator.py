@@ -307,3 +307,31 @@ def test_head_to_head_requires_statistical_support_and_reports_neither():
     head = report2.to_dict()["head_to_head"]
     assert head["conclusion"] == "B"
     assert head["brier_difference_ci"][1] < 0.0
+
+
+def test_head_to_head_never_names_a_winner_with_one_day_block():
+    a = _bulk_run("A", 0.1, days=1)
+    b = _bulk_run("B", 0.1, days=1)
+
+    def rewrite(run, good):
+        predictions = []
+        for p in run.predictions:
+            outcome = run.windows[p.window_id]
+            correct = 1.0 if outcome == "up" else 0.0
+            probability = correct if good else 1.0 - correct
+            predictions.append(EvalPrediction(
+                prediction_id=p.prediction_id, engine=p.engine,
+                market_id=p.market_id, window_id=p.window_id, day=p.day,
+                timestamp=p.timestamp, probability_up=probability,
+                action=p.action, z=p.z, phase=p.phase, fair_value=p.fair_value,
+                executable_price=p.executable_price,
+                execution_adjusted_edge=p.execution_adjusted_edge,
+            ))
+        object.__setattr__(run, "predictions", tuple(predictions))
+
+    rewrite(a, False)
+    rewrite(b, True)
+    head = evaluate_engines(a, b, config=_config()).to_dict()["head_to_head"]
+    assert head["day_blocks"] == 1
+    assert head["conclusion"] == "neither"
+    assert "fewer than two" in head["note"]

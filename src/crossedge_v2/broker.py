@@ -747,6 +747,7 @@ class PaperBroker:
         asks: Iterable[tuple[float, float]],
         bids: Iterable[tuple[float, float]],
         max_shares: float | None = None,
+        at: Any = None,
     ) -> TakerExecution:
         if not isinstance(request, TakerRequest):
             raise ValueError("request must be TakerRequest")
@@ -762,7 +763,7 @@ class PaperBroker:
             min_order_size=self.config.min_order_size,
             max_shares=max_shares,
         )
-        if result.filled_shares > 0.0:
+        if result.executable and result.filled_shares > 0.0:
             fill = BrokerFill(
                 fill_id=self._next_fill_id(),
                 order_id=f"taker-{request.market_id}-{request.token_id}",
@@ -773,7 +774,10 @@ class PaperBroker:
                 price=result.average_price or 0.0,
                 shares=result.filled_shares,
                 fee_usd=result.fee_usd,
-                timestamp=datetime.now(timezone.utc),
+                timestamp=(
+                    _aware(at, "at") if at is not None
+                    else datetime.now(timezone.utc)
+                ),
                 liquidity_role="taker",
             )
             self._fills.append(fill)

@@ -118,3 +118,11 @@ This run validates the approved-date pipeline, holdout guard, CLOB-only exclusio
 ## 9. Phase 3 approval request
 
 Phase 3 is complete, tested, documented, and ready to commit. Work stops here for approval before any holdout access or final-test analysis.
+
+## 10. Full-day training follow-up (2026-12-19 UTC)
+
+After Phase 3 approval, the approved training dates were replayed in full rather than as the 10-minute smoke slice. All five `2026-09-15..19` archives were streamed through the sealed holdout guard; `2026-11-28` remained CLOB-only and no RTDS-dependent check ran for it. The full-day run produced 746 snapshot records from 952 Chainlink-settled windows over ~202.4 million CLOB messages.
+
+Results are documented in `docs/PHASE3_FULL_TRAINING.md` and the generated report `data/v2/reports/phase3_full_training_replay.md`/`.json`. Engine A selected A0 and Engine B selected the 1.5 volatility-multiplier tail variant on validation probability quality. Both engines received `INSUFFICIENT_EVIDENCE` on the one-day final test, and the head-to-head is `neither`; no winner may be named from one day block. Maker and taker markouts were predominantly adverse. The `$50` dual-track sizing report logs 420 candidate intents, 8 risk-capacity eligible and 412 non-executable.
+
+No holdout date or holdout data was accessed. `config/holdout.json` remained unchanged and the live recorder PID 14662 remained running.
