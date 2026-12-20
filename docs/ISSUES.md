@@ -179,3 +179,33 @@ The user approved Phase 0 and issued the following binding resolutions for the s
 | **ISSUE-008** (B1 formula) | **Resolved — D7** | **B1 model formula:** replace legacy `analysis/twap_model.py` B1 variance/z-score conventions with the v2.0 spec formula and verify via Monte Carlo tests before use. Legacy `analysis/twap_model.py`, its tests, and reports remain untouched historical artifacts. |
 
 Additional issue discovered while applying D1/D5: live Chainlink streaming remains unavailable under public-only access; this is carried as an explicit runtime limitation and labeled in reports rather than worked around with credential access or spot substitution.
+
+---
+
+## ISSUE-009 — Phase 4 holdout raw archives are absent locally and gated upstream
+
+**Severity:** blocker for the approved one-shot Phase 4 final holdout evaluation
+
+**Opened:** 2026-12-20 UTC
+
+**Observed evidence**
+
+- The local v2 raw-archive tree contains only `2026-09-15..19` and `2026-11-28`. It contains no `2026-11-01..27` directory, `BTC_clob.jsonl.gz`, or `BTC_rtds.jsonl.gz`.
+- The local Hugging Face cache snapshots likewise contain only September dates and `2026-11-28`; no holdout archive blob is present. The cached dataset manifest lists the holdout files and metadata (54 files total: 27 days × `BTC_clob` + `BTC_rtds`; 120,169,167,402 bytes total), but metadata is not raw data.
+- Unauthenticated metadata requests to the dataset API succeed (`gated: auto`, `private: false`, license `cc-by-4.0`, dataset revision `3ae371644e57bd92ddd783367f3118025c12281c`), and the tree listing confirms the holdout files exist upstream.
+- Unauthenticated `HEAD` requests to the file resolver for holdout archives return `401 GatedRepo` with: “Access to dataset polydata5/polymarket-updown-5m-ws is restricted. You must have access to it and be authenticated to access it. Please log in.” Tested on `2026-11-01/BTC_clob.jsonl.gz` and `2026-11-27/BTC_rtds.jsonl.gz`.
+- Public unauthenticated Gamma API metadata for historical markets is reachable by slug, but it cannot reconstruct the missing historical CLOB book stream or the archived Chainlink RTDS settlement observations.
+- This matches the Phase 1 precedent for `2026-11-28/BTC_rtds.jsonl.gz`: gated upstream files were not fetched with credentials. The local Hugging Face login/token files were not read or used.
+- Disk space is not the blocker: approximately 239 GiB is available locally, while the 54 holdout archive files total about 112 GiB compressed.
+
+**Why this blocks Phase 4**
+
+Running the approved single frozen evaluation over all 27 holdout dates requires the verified raw `BTC_clob` and `BTC_rtds` archives for every date. Without them, no `collect_day` replay, settlement labels, Engine A/B decisions, fills, evaluator verdicts, unit-edge table, or `$50` risk report can be produced. Substituting spot prices for Chainlink settlement, synthesizing missing history, or reusing training-day records would violate the pre-registration and the no-invention rule. No Phase 4 holdout evaluation has been run and no holdout metrics exist.
+
+**Options / question**
+
+- **(A, preserves current constraints)** User provides the 54 verified holdout raw archive files in a local directory or a public unauthenticated source/location, and confirms where they are; then Phase 4 can proceed under the existing public-unauthenticated policy.
+- **(B, requires explicit constraint amendment)** User explicitly authorizes the existing local Hugging Face login to be used by the Hugging Face CLI solely to download this CC-BY-4.0 gated dataset (without exposing or copying token contents). This would amend the current “no credentials / authenticated endpoints” constraint and must be stated explicitly.
+- **(C)** Keep the holdout sealed and record Phase 4 as blocked/data-unavailable, with no final verdict.
+
+**Question:** choose A, B, or C. If A, provide the local path or public unauthenticated URL for the holdout `BTC_clob`/`BTC_rtds` files. If B, explicitly authorize use of the existing local Hugging Face login for the dataset download. Do not use option B implicitly.
