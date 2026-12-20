@@ -188,6 +188,8 @@ Additional issue discovered while applying D1/D5: live Chainlink streaming remai
 
 **Opened:** 2026-12-20 UTC
 
+**Status:** closed as blocker — option C selected; Phase 4 closed as `BLOCKED_DATA_UNAVAILABLE`, no verdict, holdout remains sealed
+
 **Observed evidence**
 
 - The local v2 raw-archive tree contains only `2026-09-15..19` and `2026-11-28`. It contains no `2026-11-01..27` directory, `BTC_clob.jsonl.gz`, or `BTC_rtds.jsonl.gz`.
@@ -209,3 +211,5 @@ Running the approved single frozen evaluation over all 27 holdout dates requires
 - **(C)** Keep the holdout sealed and record Phase 4 as blocked/data-unavailable, with no final verdict.
 
 **Question:** choose A, B, or C. If A, provide the local path or public unauthenticated URL for the holdout `BTC_clob`/`BTC_rtds` files. If B, explicitly authorize use of the existing local Hugging Face login for the dataset download. Do not use option B implicitly.
+
+**Resolution (2026-12-20 UTC):** User selected **option C**. The holdout remains sealed; Phase 4 is closed as `BLOCKED_DATA_UNAVAILABLE` with **no verdict**. No holdout evaluation, code, or result artifacts were produced. See `docs/PHASE4_FINAL_REPORT.md`.
