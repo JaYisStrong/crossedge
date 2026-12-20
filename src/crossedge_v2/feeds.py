@@ -49,6 +49,8 @@ class FeedClient:
         stall_seconds: float = 15.0,
         reconnect_base_seconds: float = 1.0,
         reconnect_max_seconds: float = 60.0,
+        ping_interval: float | None = 20.0,
+        ping_timeout: float | None = 20.0,
         clock: Callable[[], Any] = now_utc,
         connect: Callable[[str], Any] | None = None,
     ):
@@ -70,6 +72,15 @@ class FeedClient:
                 raise ValueError(f"{field_name} must be a positive finite number")
         if reconnect_base_seconds > reconnect_max_seconds:
             raise ValueError("reconnect_base_seconds must be <= reconnect_max_seconds")
+        for field_name, value in (
+            ("ping_interval", ping_interval),
+            ("ping_timeout", ping_timeout),
+        ):
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not math.isfinite(float(value)) or float(value) <= 0:
+                raise ValueError(f"{field_name} must be a positive finite number or None")
 
         if subscribe is not None and isinstance(subscribe, (str, bytes, dict)):
             raise ValueError("subscribe must be an iterable of frame objects/strings")
@@ -82,6 +93,8 @@ class FeedClient:
         self.stall_seconds = float(stall_seconds)
         self.reconnect_base_seconds = float(reconnect_base_seconds)
         self.reconnect_max_seconds = float(reconnect_max_seconds)
+        self.ping_interval = None if ping_interval is None else float(ping_interval)
+        self.ping_timeout = None if ping_timeout is None else float(ping_timeout)
         self.clock = clock
         self.connect = connect if connect is not None else self._default_connect
         self.stats = FeedStats()
@@ -97,22 +110,22 @@ class FeedClient:
                               allow_nan=False)
         raise TypeError("subscribe frames must be dict/list/str")
 
-    @staticmethod
-    def _default_connect(url: str) -> Any:
+    def _default_connect(self, url: str) -> Any:
         import websockets
 
         try:
             return websockets.connect(
                 url,
-                ping_interval=20,
-                ping_timeout=20,
+                ping_interval=self.ping_interval,
+                ping_timeout=self.ping_timeout,
                 max_size=8 * 1024 * 1024,
                 close_timeout=5,
             )
         except TypeError:
             # Older websockets releases do not accept close_timeout here.
             return websockets.connect(
-                url, ping_interval=20, ping_timeout=20, max_size=8 * 1024 * 1024)
+                url, ping_interval=self.ping_interval,
+                ping_timeout=self.ping_timeout, max_size=8 * 1024 * 1024)
 
     async def _gap(self, kind: str, detail: str, received: Any) -> None:
         await self.on_gap(kind, detail, parse_utc(received, field="gap_timestamp"))

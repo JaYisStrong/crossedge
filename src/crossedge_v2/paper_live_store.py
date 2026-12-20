@@ -48,7 +48,10 @@ CREATE TABLE IF NOT EXISTS window_sessions (
     price_to_beat_source TEXT,
     final_price REAL,
     outcome TEXT,
-    updated_at TEXT
+    updated_at TEXT,
+    transition_reason TEXT,
+    latest_epoch TEXT,
+    latest_seq INTEGER
 );
 CREATE TABLE IF NOT EXISTS predictions (
     prediction_id TEXT PRIMARY KEY,
@@ -210,7 +213,24 @@ class PaperLiveStore:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=30000")
         self._conn.executescript(_SCHEMA_SQL)
+        self._migrate_schema()
         self._conn.commit()
+
+    def _migrate_schema(self) -> None:
+        """Add diagnostic columns to pre-existing paper-live databases."""
+        with self._lock:
+            existing = {
+                row[1] for row in self._conn.execute(
+                    "PRAGMA table_info(window_sessions)")
+            }
+            for name, declaration in (
+                ("transition_reason", "TEXT"),
+                ("latest_epoch", "TEXT"),
+                ("latest_seq", "INTEGER"),
+            ):
+                if name not in existing:
+                    self._conn.execute(
+                        f"ALTER TABLE window_sessions ADD COLUMN {name} {declaration}")
 
     # ------------------------------------------------------------------ writes
     def _write(self, sql: str, params: Iterable[Any] = ()) -> int:
@@ -244,7 +264,7 @@ class PaperLiveStore:
             "window_id", "slug", "condition_id", "epoch", "window_start",
             "close_timestamp", "state", "up_token_id", "down_token_id",
             "price_to_beat", "price_to_beat_source", "final_price", "outcome",
-            "updated_at",
+            "updated_at", "transition_reason", "latest_epoch", "latest_seq",
         )
         values = [record.get(name) for name in columns]
         for name in ("window_start", "close_timestamp", "updated_at"):

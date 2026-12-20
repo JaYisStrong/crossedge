@@ -16,13 +16,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import math
 import re
 import subprocess
 import sys
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
@@ -42,18 +43,25 @@ from .features import (
 from .feeds import FeedClient
 from .holdout import HoldoutGuard
 from .metadata import FeeSchedule
+from .paper_live_calibration import (
+    CALIBRATION_SOURCE,
+    FrozenCalibrator,
+    load_frozen_calibrator,
+)
 from .paper_live_store import PaperLiveStore, StatusEvent
 from .timeutil import format_utc, now_utc, parse_utc
 
 __all__ = [
-    "BookIntegrityError", "LiveBook", "PriceToBeatTracker", "WindowState",
-    "PaperLiveWindow", "MarkoutScheduler", "MarkoutRecord", "RecorderProbe",
-    "RecorderStatus", "PaperLiveConfig", "PaperLiveEndpoints",
-    "load_paper_live_config", "PaperLiveRunner",
+    "BookIntegrityError", "BookSequenceError", "CrossedBookError", "LiveBook",
+    "PriceToBeatTracker", "WindowState", "PaperLiveWindow",
+    "MarkoutScheduler", "MarkoutRecord", "RecorderProbe", "RecorderStatus",
+    "PaperLiveConfig", "PaperLiveEndpoints", "load_paper_live_config",
+    "PaperLiveRunner",
 ]
 
+_logger = logging.getLogger(__name__)
 _CLOCK = now_utc
-_CONFIG_KEYS = frozenset({
+_REQUIRED_CONFIG_KEYS = frozenset({
     "schema_version", "config_version", "mode", "recorder_pid_file",
     "sqlite_path", "parquet_root", "status_jsonl", "discovery_interval_seconds",
     "decision_interval_seconds", "latency_ms", "queue_model", "queue_fraction",
@@ -61,6 +69,18 @@ _CONFIG_KEYS = frozenset({
     "min_top_depth", "max_feed_age_seconds", "markout_horizons_seconds",
     "proxy_window_seconds", "strike_agreement_tolerance",
     "status_refresh_seconds", "max_runtime_seconds", "endpoints",
+})
+_OPTIONAL_CONFIG_KEYS = frozenset({
+    "calibration_mode", "calibrator_path", "calibrator_sha256",
+    "calibration_source", "clob_ping_interval_seconds",
+    "clob_ping_timeout_seconds",
+})
+_CONFIG_KEYS = _REQUIRED_CONFIG_KEYS | _OPTIONAL_CONFIG_KEYS
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_CALIBRATION_MODES = frozenset({"frozen_validation", "live_warmup"})
+_RESYNC_GAP_KINDS = frozenset({
+    "disconnect", "stall", "bad_frame", "feed_task_error",
+    "book_integrity", "book_sequence", "crossed_delta",
 })
 _ENDPOINT_KEYS = frozenset({
     "gamma_events_url", "polymarket_clob_ws", "binance_ws", "coinbase_ws",
@@ -155,12 +175,55 @@ class PaperLiveConfig:
     endpoints: PaperLiveEndpoints
     mode: str = _MODE
     schema_version: int = 1
+    calibration_mode: str = "live_warmup"
+    calibrator_path: str | None = None
+    calibrator_sha256: str | None = None
+    calibration_source: str | None = None
+    clob_ping_interval_seconds: float = 20.0
+    clob_ping_timeout_seconds: float = 20.0
 
     def __post_init__(self) -> None:
         if isinstance(self.schema_version, bool) or self.schema_version != 1:
             raise ValueError("unsupported paper-live config schema_version")
         if self.mode != _MODE:
             raise ValueError("paper-live mode must be paper_live_observation")
+        if self.calibration_mode not in _CALIBRATION_MODES:
+            raise ValueError(
+                "calibration_mode must be frozen_validation or live_warmup")
+        if self.calibrator_path is not None:
+            if not isinstance(self.calibrator_path, str) \
+                    or not self.calibrator_path.strip():
+                raise ValueError("calibrator_path must be nonempty when set")
+        if self.calibrator_sha256 is not None:
+            if not isinstance(self.calibrator_sha256, str) \
+                    or not _SHA256_RE.fullmatch(self.calibrator_sha256):
+                raise ValueError(
+                    "calibrator_sha256 must be a lowercase 64-hex SHA-256 pin")
+        if (self.calibrator_path is None) != (self.calibrator_sha256 is None):
+            raise ValueError(
+                "calibrator_path and calibrator_sha256 must be provided together")
+        if self.calibration_source is not None \
+                and self.calibration_source != CALIBRATION_SOURCE:
+            raise ValueError(
+                f"calibration_source must be {CALIBRATION_SOURCE!r}")
+        if self.calibrator_path is not None \
+                and self.calibration_source != CALIBRATION_SOURCE:
+            raise ValueError(
+                "calibrator artifacts require calibration_source="
+                f"{CALIBRATION_SOURCE!r}")
+        if self.calibration_mode == "frozen_validation":
+            if self.calibrator_path is None or self.calibrator_sha256 is None:
+                raise ValueError(
+                    "frozen_validation requires calibrator_path and "
+                    "calibrator_sha256")
+            if self.calibration_source != CALIBRATION_SOURCE:
+                raise ValueError(
+                    "frozen_validation requires calibration_source="
+                    f"{CALIBRATION_SOURCE!r}")
+        _positive(self.clob_ping_interval_seconds,
+                  "clob_ping_interval_seconds")
+        _positive(self.clob_ping_timeout_seconds,
+                  "clob_ping_timeout_seconds")
         for name in (
             "config_version", "recorder_pid_file", "sqlite_path", "parquet_root",
             "status_jsonl",
@@ -215,7 +278,7 @@ def load_paper_live_config(path: str | Path) -> PaperLiveConfig:
     unknown = set(raw) - _CONFIG_KEYS
     if unknown:
         raise ValueError(f"unknown paper-live config keys: {sorted(unknown)}")
-    missing = _CONFIG_KEYS - set(raw)
+    missing = _REQUIRED_CONFIG_KEYS - set(raw)
     if missing:
         raise ValueError(f"missing paper-live config keys: {sorted(missing)}")
     payload = dict(raw)
@@ -235,6 +298,52 @@ def load_paper_live_config(path: str | Path) -> PaperLiveConfig:
 
 class BookIntegrityError(ValueError):
     """A public book snapshot violated sort order or best bid/ask integrity."""
+
+
+class BookSequenceError(BookIntegrityError):
+    """A NEX delta arrived out of sequence or for a rolled epoch."""
+
+    def __init__(
+        self, reason: str, asset_id: str, *, payload: Mapping[str, Any] | None = None,
+        expected_epoch: str | None = None, expected_seq: int | None = None,
+        got_epoch: str | None = None, got_seq: int | None = None,
+    ) -> None:
+        self.reason = reason
+        self.asset_id = asset_id
+        self.expected_epoch = expected_epoch
+        self.expected_seq = expected_seq
+        self.got_epoch = got_epoch
+        self.got_seq = got_seq
+        self.payload = dict(payload) if isinstance(payload, Mapping) else payload
+        if reason == "seq_gap":
+            message = (
+                f"seq_gap for {asset_id}: expected {expected_seq}, "
+                f"got {got_seq} (epoch {got_epoch})")
+        elif reason == "epoch_rollover":
+            message = (
+                f"epoch_rollover for {asset_id}: expected epoch "
+                f"{expected_epoch} seq {expected_seq}, got epoch {got_epoch} "
+                f"seq {got_seq}")
+        elif reason == "delta_before_snapshot":
+            message = (
+                f"delta_before_snapshot for {asset_id}: got epoch {got_epoch} "
+                f"seq {got_seq}")
+        else:
+            message = (
+                f"{reason} for {asset_id}: expected epoch {expected_epoch} "
+                f"seq {expected_seq}, got epoch {got_epoch} seq {got_seq}")
+        super().__init__(message)
+
+
+class CrossedBookError(BookIntegrityError):
+    """A price-change delta crossed the book and was rolled back."""
+
+    def __init__(self, diagnostics: Mapping[str, Any]) -> None:
+        self.diagnostics = dict(diagnostics)
+        super().__init__(
+            f"crossed book for {self.diagnostics.get('asset_id')}: best bid "
+            f"{self.diagnostics.get('after_best_bid')} >= best ask "
+            f"{self.diagnostics.get('after_best_ask')}")
 
 
 def _level(value: Any, field: str) -> tuple[float, float]:
@@ -261,6 +370,9 @@ class LiveBook:
             raise ValueError("subscribed_assets must be nonempty strings")
         self.subscribed_assets = frozenset(assets)
         self._books: dict[str, dict[str, dict[float, float]]] = {}
+        self._meta: dict[str, dict[str, Any]] = {}
+        self._latest_epoch: str | None = None
+        self._latest_seq: int | None = None
         self.ignored_asset_updates = 0
         self.integrity_violations = 0
 
@@ -269,6 +381,34 @@ class LiveBook:
 
     def _book(self, asset_id: str) -> dict[str, dict[float, float]]:
         return self._books.setdefault(asset_id, {"bids": {}, "asks": {}})
+
+    def epoch_seq(self, asset_id: str) -> tuple[str | None, int | None]:
+        meta = self._meta.get(asset_id)
+        if meta is None:
+            return None, None
+        return meta.get("epoch"), meta.get("seq")
+
+    def latest_epoch_seq(self) -> tuple[str | None, int | None]:
+        return self._latest_epoch, self._latest_seq
+
+    @staticmethod
+    def _nex_epoch_seq(payload: Mapping[str, Any], label: str) -> tuple[str, int]:
+        epoch = payload.get("epoch")
+        seq = payload.get("seq")
+        if not isinstance(epoch, str) or not epoch.strip():
+            raise BookIntegrityError(f"{label} missing NEX epoch")
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+            raise BookIntegrityError(f"{label} missing or invalid NEX seq")
+        return epoch.strip(), seq
+
+    @staticmethod
+    def _log_empty_hash(hash_value: Any, kind: str, asset_id: str,
+                        epoch: str, seq: int) -> None:
+        if hash_value is None or (isinstance(hash_value, str)
+                                  and not hash_value.strip()):
+            _logger.debug(
+                "ignoring empty NEX %s hash for asset %s epoch=%s seq=%s",
+                kind, asset_id, epoch, seq)
 
     def apply_snapshot(self, payload: Mapping[str, Any]) -> None:
         if not isinstance(payload, Mapping):
@@ -309,11 +449,24 @@ class LiveBook:
             self.integrity_violations += 1
             raise BookIntegrityError(
                 "book snapshot violates best bid/ask or level sort order")
+        try:
+            epoch, seq = self._nex_epoch_seq(payload, "book snapshot")
+        except BookIntegrityError:
+            self.integrity_violations += 1
+            raise
+        hash_value = payload.get("hash")
+        self._log_empty_hash(hash_value, "snapshot", asset_id, epoch, seq)
         # Canonicalize regardless of the venue's worst-to-best ordering.
         self._books[asset_id] = {
             "bids": {price: size for price, size in bids if size > 0.0},
             "asks": {price: size for price, size in asks if size > 0.0},
         }
+        self._meta[asset_id] = {
+            "epoch": epoch, "seq": seq,
+            "hash": hash_value if isinstance(hash_value, str)
+            and hash_value.strip() else None,
+        }
+        self._latest_epoch, self._latest_seq = epoch, seq
 
     def apply_price_change(self, payload: Mapping[str, Any]) -> None:
         changes = payload.get("price_changes") if isinstance(payload, Mapping) else None
@@ -335,12 +488,75 @@ class LiveBook:
             if side_u not in ("BUY", "SELL"):
                 raise BookIntegrityError("price change has invalid side")
             price, size = _level(change, "price_change")
-            book = self._book(asset_id)
+            epoch, seq = self._nex_epoch_seq(change, "price change")
+            meta = self._meta.get(asset_id)
+            if meta is None or asset_id not in self._books:
+                raise BookSequenceError(
+                    "delta_before_snapshot", asset_id, payload=change,
+                    got_epoch=epoch, got_seq=seq)
+            current_epoch = meta.get("epoch")
+            current_seq = meta.get("seq")
+            if epoch != current_epoch:
+                raise BookSequenceError(
+                    "epoch_rollover", asset_id, payload=change,
+                    expected_epoch=current_epoch,
+                    expected_seq=(current_seq + 1
+                                  if isinstance(current_seq, int) else None),
+                    got_epoch=epoch, got_seq=seq)
+            if not isinstance(current_seq, int) or seq != current_seq + 1:
+                raise BookSequenceError(
+                    "seq_gap", asset_id, payload=change,
+                    expected_epoch=current_epoch,
+                    expected_seq=(current_seq + 1
+                                  if isinstance(current_seq, int) else None),
+                    got_epoch=epoch, got_seq=seq)
+            hash_value = change.get("hash")
+            self._log_empty_hash(hash_value, "price_change", asset_id, epoch, seq)
+            book = self._books.get(asset_id)
+            if book is None:
+                raise BookSequenceError(
+                    "delta_before_snapshot", asset_id, payload=change,
+                    got_epoch=epoch, got_seq=seq)
+            before_bid = self.best_bid(asset_id)
+            before_ask = self.best_ask(asset_id)
             target = book["bids" if side_u == "BUY" else "asks"]
+            had_price = price in target
+            old_size = target.get(price)
             if size == 0.0:
                 target.pop(price, None)
             else:
                 target[price] = size
+            after_bid = self.best_bid(asset_id)
+            after_ask = self.best_ask(asset_id)
+            if after_bid is not None and after_ask is not None \
+                    and after_bid >= after_ask:
+                # Roll back the offending delta; the window must resync from a
+                # fresh snapshot and seq must not advance.
+                if had_price:
+                    assert old_size is not None
+                    target[price] = old_size
+                else:
+                    target.pop(price, None)
+                self.integrity_violations += 1
+                diagnostics = {
+                    "asset_id": asset_id,
+                    "side": side_u,
+                    "price": price,
+                    "size": size,
+                    "epoch": epoch,
+                    "seq": seq,
+                    "hash": hash_value,
+                    "before_best_bid": before_bid,
+                    "before_best_ask": before_ask,
+                    "after_best_bid": after_bid,
+                    "after_best_ask": after_ask,
+                    "delta": dict(change),
+                }
+                raise CrossedBookError(diagnostics)
+            meta["seq"] = seq
+            meta["hash"] = hash_value if isinstance(hash_value, str) \
+                and hash_value.strip() else None
+            self._latest_epoch, self._latest_seq = epoch, seq
 
     def best_bid(self, asset_id: str) -> float | None:
         bids = self._books.get(asset_id, {}).get("bids", {})
@@ -465,6 +681,9 @@ class PaperLiveWindow:
         self.price_to_beat_tracker = PriceToBeatTracker()
         self.state = WindowState.READY
         self.outcome: str | None = None
+        self.last_known_epoch: str | None = None
+        self.last_known_seq: int | None = None
+        self.transition_reason: str | None = None
         self.markout_horizons = tuple(markout_horizons)
         self._broker_config = broker_config or BrokerConfig()
         self._fee = _fee_schedule(candidate)
@@ -518,17 +737,30 @@ class PaperLiveWindow:
         self.outcome = outcome
         self.state = WindowState.SETTLED
 
+    def note_book_metadata(self, epoch: str | None,
+                           seq: int | None) -> None:
+        if epoch is not None:
+            self.last_known_epoch = epoch
+        if seq is not None:
+            self.last_known_seq = seq
+
     def on_book_snapshot(
         self, asset_id: str, bids: Iterable[tuple[float, float]],
-        asks: Iterable[tuple[float, float]], at: Any,
+        asks: Iterable[tuple[float, float]], at: Any, *,
+        epoch: str | None = None, seq: int | None = None,
+        hash_value: str | None = None,
     ) -> None:
         _aware(at, "at")
         payload = {
             "asset_id": asset_id,
+            "epoch": "synthetic" if epoch is None else epoch,
+            "seq": 0 if seq is None else seq,
+            "hash": "" if hash_value is None else hash_value,
             "bids": [{"price": str(p), "size": str(s)} for p, s in bids],
             "asks": [{"price": str(p), "size": str(s)} for p, s in asks],
         }
         self.book.apply_snapshot(payload)
+        self.note_book_metadata(*self.book.latest_epoch_seq())
         if self.state in (WindowState.READY, WindowState.RESYNCING) \
                 and self.book.two_sided(self.up_token) \
                 and self.book.two_sided(self.down_token):
@@ -564,6 +796,9 @@ class PaperLiveWindow:
                 if self.price_to_beat is not None else None
             ),
             "outcome": self.outcome,
+            "transition_reason": self.transition_reason,
+            "latest_epoch": self.last_known_epoch,
+            "latest_seq": self.last_known_seq,
             "best_bid_up": self.book.best_bid(self.up_token),
             "best_ask_up": self.book.best_ask(self.up_token),
             "best_bid_down": self.book.best_bid(self.down_token),
@@ -847,6 +1082,21 @@ class PaperLiveRunner:
         self._markout_engines: dict[str, str] = {}
         self._markout_stats: dict[tuple[str, str], list[float]] = {}
         self._settled_markouts: set[str] = set()
+        self.calibrator: FrozenCalibrator | None = None
+        if config.calibrator_path is not None:
+            loaded = load_frozen_calibrator(
+                self._resolve(config.calibrator_path),
+                config.calibrator_sha256,
+                expected_source=config.calibration_source or CALIBRATION_SOURCE,
+            )
+            if config.calibration_mode == "frozen_validation":
+                self.calibrator = loaded
+        self._live_bucket_stats: dict[str, dict[int, dict[str, int]]] = {
+            "A": {}, "B": {},
+        }
+        self._window_calibration_history: dict[str, dict[str, Any]] = {}
+        self._live_buckets_counted: set[tuple[str, str]] = set()
+        self._latest_calibration: dict[str, dict[str, Any]] = {}
 
     # ---------------------------------------------------------------- helpers
     def _resolve(self, value: str) -> Path:
@@ -855,6 +1105,126 @@ class PaperLiveRunner:
 
     def _now(self) -> datetime:
         return _aware(self.clock(), "now")
+
+    def _received_time(self, received: Any) -> datetime:
+        if isinstance(received, datetime) and received.tzinfo is not None \
+                and received.utcoffset() is not None:
+            return received.astimezone(timezone.utc)
+        try:
+            parsed = parse_utc(str(received))
+            if parsed.tzinfo is not None:
+                return parsed.astimezone(timezone.utc)
+        except Exception:
+            pass
+        try:
+            return self._now()
+        except Exception:
+            return datetime.now(timezone.utc)
+
+    def _bucket_index(self, probability: float) -> int:
+        bins = self.calibrator.probability_bins if self.calibrator is not None \
+            else 5
+        value = _finite(probability, "probability")
+        if value < 0.0 or value > 1.0:
+            raise ValueError("probability must be in [0, 1]")
+        return min(int(value * bins), bins - 1)
+
+    def _calibration_for(
+        self, engine: str, probability: float | None,
+    ) -> tuple[CalibrationGate, dict[str, Any]]:
+        bucket = None if probability is None \
+            else self._bucket_index(probability)
+        if self.calibrator is not None and probability is not None:
+            gate = self.calibrator.gate_for(engine, probability)
+            source: str | None = self.calibrator.calibration_source
+        else:
+            gate = CalibrationGate(0, 0, 0.95)
+            source = None
+        live = (self._live_bucket_stats.get(engine, {}).get(bucket)
+                if bucket is not None else None)
+        context = {
+            "mode": self.config.calibration_mode,
+            "source": source,
+            "bucket": bucket,
+            "frozen_observations": gate.observations,
+            "frozen_wins": gate.wins,
+            "lower_bound": gate.lower_bound() if gate.observations else 0.0,
+            "live_bucket_observations": live["observations"] if live else 0,
+            "live_bucket_wins": live["wins"] if live else 0,
+        }
+        return gate, context
+
+    def _window_record(self, window: PaperLiveWindow, now: datetime,
+                       reason: str) -> dict[str, Any]:
+        return {
+            "window_id": window.window_id,
+            "slug": window.candidate.slug,
+            "condition_id": window.candidate.condition_id,
+            "epoch": window.candidate.slug_epoch,
+            "window_start": window.candidate.window_start,
+            "close_timestamp": window.candidate.close_timestamp,
+            "state": window.state.value,
+            "up_token_id": window.up_token,
+            "down_token_id": window.down_token,
+            "price_to_beat": window.price_to_beat,
+            "price_to_beat_source": (
+                "gamma_eventMetadata.priceToBeat"
+                if window.price_to_beat is not None else None
+            ),
+            "final_price": window.price_to_beat_tracker.final_price,
+            "outcome": window.outcome,
+            "updated_at": now,
+            "transition_reason": reason,
+            "latest_epoch": window.last_known_epoch,
+            "latest_seq": window.last_known_seq,
+        }
+
+    def _persist_window(self, window: PaperLiveWindow, now: datetime,
+                        reason: str) -> None:
+        window.transition_reason = reason
+        if self.store is None:
+            return
+        try:
+            self.store.record_window(self._window_record(window, now, reason))
+        except PermissionError:
+            raise
+        except Exception as exc:
+            _logger.debug("window persistence failed: %s", exc)
+
+    def _record_live_bucket(self, window: PaperLiveWindow) -> None:
+        if window.outcome not in ("up", "down"):
+            return
+        history = self._window_calibration_history.get(window.window_id, {})
+        won = 1 if window.outcome == "up" else 0
+        for engine in ("A", "B"):
+            key = (window.window_id, engine)
+            if key in self._live_buckets_counted:
+                continue
+            entry = history.get(engine)
+            if not entry:
+                continue
+            bucket = entry.get("bucket")
+            if bucket is None:
+                probability = entry.get("probability_up")
+                if probability is None:
+                    continue
+                bucket = self._bucket_index(probability)
+            if bucket is None:
+                continue
+            stats = self._live_bucket_stats.setdefault(engine, {}).setdefault(
+                bucket, {"observations": 0, "wins": 0})
+            stats["observations"] += 1
+            stats["wins"] += won
+            self._live_buckets_counted.add(key)
+
+    def _live_bucket_snapshot(self) -> dict[str, dict[str, dict[str, int]]]:
+        return {
+            engine: {
+                str(bucket): dict(counts)
+                for bucket, counts in sorted(buckets.items())
+            }
+            for engine, buckets in self._live_bucket_stats.items()
+        }
 
     def _recorder_status(self) -> RecorderStatus:
         return RecorderProbe(self._resolve(self.config.recorder_pid_file)).check()
@@ -963,6 +1333,14 @@ class PaperLiveRunner:
             "recorder_pid": recorder.pid,
             "recorder_alive": recorder.alive,
             "paper_only": True,
+            "calibration_mode": self.config.calibration_mode,
+            "calibration_source": (
+                self.calibrator.calibration_source
+                if self.calibrator is not None else None),
+            "calibrator_sha256": (
+                self.calibrator.artifact_sha256
+                if self.calibrator is not None else None),
+            "live_bucket_stats": self._live_bucket_snapshot(),
         }
 
     async def _stop_feeds(self) -> None:
@@ -1037,15 +1415,23 @@ class PaperLiveRunner:
         metadata = current.raw_event.get("eventMetadata") \
             if isinstance(current.raw_event, dict) else None
         if isinstance(metadata, dict):
+            before_strike = self._active.price_to_beat
             self._active.on_gamma_metadata(metadata, now)
+            if self._active.outcome is not None:
+                self._settle_window(self._active, now)
+            elif self._active.price_to_beat != before_strike:
+                self._persist_window(self._active, now, "gamma_metadata_update")
             if self._active.price_to_beat is not None and self._tracker is None:
                 self._ensure_tracker(now)
 
     async def _switch_to(self, candidate: MarketCandidate, now: datetime) -> None:
+        reason = "window_opened"
         if self._active is not None:
             old = self._active
             new = old.roll_to(candidate, now)
             self._previous.append(old)
+            self._persist_window(old, now, "window_rollover")
+            reason = "window_rollover"
         else:
             new = PaperLiveWindow(
                 candidate,
@@ -1059,26 +1445,9 @@ class PaperLiveRunner:
         self._last_book_update = {}
         self._trade_volume = {}
         self._latest_decisions = {}
+        self._latest_calibration = {}
         await self._restart_clob(new.subscribed_assets)
-        self.store.record_window({
-            "window_id": new.window_id,
-            "slug": new.candidate.slug,
-            "condition_id": new.candidate.condition_id,
-            "epoch": new.candidate.slug_epoch,
-            "window_start": new.candidate.window_start,
-            "close_timestamp": new.candidate.close_timestamp,
-            "state": new.state.value,
-            "up_token_id": new.up_token,
-            "down_token_id": new.down_token,
-            "price_to_beat": new.price_to_beat,
-            "price_to_beat_source": (
-                "gamma_eventMetadata.priceToBeat"
-                if new.price_to_beat is not None else None
-            ),
-            "final_price": new.price_to_beat_tracker.final_price,
-            "outcome": new.outcome,
-            "updated_at": now,
-        })
+        self._persist_window(new, now, reason)
 
     # ----------------------------------------------------------------- feeds
     def _factory(self) -> Callable[..., Any]:
@@ -1126,7 +1495,10 @@ class PaperLiveRunner:
             on_message=self._on_clob_message, on_gap=self._on_gap,
             subscribe=[{"assets_ids": asset_ids, "type": "market"}],
             stall_seconds=30.0, reconnect_base_seconds=1.0,
-            reconnect_max_seconds=30.0, clock=self.clock,
+            reconnect_max_seconds=30.0,
+            ping_interval=self.config.clob_ping_interval_seconds,
+            ping_timeout=self.config.clob_ping_timeout_seconds,
+            clock=self.clock,
         )
         self._clob_task = asyncio.create_task(
             client.run(self._stop_event), name="paper-live-clob")
@@ -1139,12 +1511,14 @@ class PaperLiveRunner:
                 raise
             except Exception:
                 pass
-        if self._active is not None and kind in (
-            "disconnect", "stall", "bad_frame", "feed_task_error"
-        ):
+        if self._active is not None and kind in _RESYNC_GAP_KINDS:
             # A gap invalidates the aggregate book until fresh snapshots.
-            self._active.state = WindowState.RESYNCING
-            self._active.book = LiveBook(self._active.subscribed_assets)
+            window = self._active
+            window.state = WindowState.RESYNCING
+            window.book = LiveBook(window.subscribed_assets)
+            reason = f"gap:{kind}:{detail[:200]}"
+            window.transition_reason = reason
+            self._persist_window(window, self._received_time(received), reason)
 
     @staticmethod
     def _json_payload(payload: Any) -> Any:
@@ -1214,35 +1588,50 @@ class PaperLiveRunner:
                 asks = frame.get("asks")
                 if not isinstance(bids, list) or not isinstance(asks, list):
                     continue
+                before_state = window.state
                 try:
                     bid_levels = [(float(x["price"]), float(x["size"]))
                                   for x in bids if isinstance(x, dict)]
                     ask_levels = [(float(x["price"]), float(x["size"]))
                                   for x in asks if isinstance(x, dict)]
-                    window.on_book_snapshot(asset, bid_levels, ask_levels, received)
-                except BookIntegrityError:
+                    window.on_book_snapshot(
+                        asset, bid_levels, ask_levels, received,
+                        epoch=frame.get("epoch"), seq=frame.get("seq"),
+                        hash_value=frame.get("hash"))
+                except (BookIntegrityError, TypeError, ValueError) as exc:
                     await self._on_gap(
-                        "book_integrity", f"invalid snapshot for {asset}", received)
+                        "book_integrity",
+                        f"invalid snapshot for {asset}: {exc}", received)
                     return
                 self._last_book_update[asset] = received
+                if before_state is not WindowState.ACTIVE \
+                        and window.state is WindowState.ACTIVE:
+                    self._persist_window(
+                        window, self._received_time(received),
+                        "fresh_two_sided_snapshots")
             elif event_type == "price_change":
                 try:
                     window.book.apply_price_change(frame)
-                except BookIntegrityError:
-                    await self._on_gap(
-                        "book_integrity", "invalid price change", received)
+                except BookSequenceError as exc:
+                    await self._on_gap("book_sequence", str(exc), received)
                     return
+                except CrossedBookError as exc:
+                    diagnostics_json = json.dumps(
+                        exc.diagnostics, sort_keys=True, separators=(",", ":"))
+                    _logger.warning(
+                        "crossed delta forced RESYNCING: %s", diagnostics_json)
+                    await self._on_gap(
+                        "crossed_delta", diagnostics_json, received)
+                    return
+                except BookIntegrityError as exc:
+                    await self._on_gap(
+                        "book_integrity", f"invalid price change: {exc}",
+                        received)
+                    return
+                window.note_book_metadata(*window.book.latest_epoch_seq())
                 for change in frame.get("price_changes") or []:
                     if isinstance(change, dict) and isinstance(change.get("asset_id"), str):
                         self._last_book_update[change["asset_id"]] = received
-                for asset in window.subscribed_assets:
-                    bid = window.book.best_bid(asset)
-                    ask = window.book.best_ask(asset)
-                    if bid is not None and ask is not None and bid >= ask:
-                        await self._on_gap(
-                            "book_integrity",
-                            f"crossed book after delta for {asset}", received)
-                        return
             elif event_type == "last_trade_price":
                 self._on_live_trade(frame, received)
             elif event_type == "tick_size_change":
@@ -1311,6 +1700,25 @@ class PaperLiveRunner:
             self._engine_b_cfg = load_engine_b_config(path) if path.is_file() \
                 else EngineBConfig()
         return self._engine_a_cfg, self._engine_b_cfg
+
+    def _selected_engine_configs(self) -> tuple[EngineAConfig, EngineBConfig]:
+        engine_a_cfg, engine_b_cfg = self._engine_configs()
+        if self.calibrator is not None:
+            engine_a_cfg = replace(
+                engine_a_cfg, ladder_step=self.calibrator.engine_a_step,
+                calibration_min_observations=self.calibrator.min_observations,
+                calibration_confidence=self.calibrator.confidence,
+            )
+            variant = self.calibrator.engine_b_variant
+            engine_b_cfg = replace(
+                engine_b_cfg,
+                tail_mode=variant["tail_mode"],
+                tail_volatility_multiplier=variant["multiplier"],
+                student_t_df=variant["df"],
+                calibration_min_observations=self.calibrator.min_observations,
+                calibration_confidence=self.calibrator.confidence,
+            )
+        return engine_a_cfg, engine_b_cfg
 
     def _ensure_tracker(self, now: datetime) -> None:
         window = self._active
@@ -1397,7 +1805,6 @@ class PaperLiveRunner:
         )
         snapshot = self._tracker.snapshot(now, token_id=window.up_token)
         agreement, agreement_reason = self._strike_agreement(now)
-        calibration = CalibrationGate(0, 0, 0.95)
         queue = (
             (quotes.up.bid_size + quotes.down.bid_size) / 2.0
             * self.config.queue_fraction
@@ -1405,7 +1812,7 @@ class PaperLiveRunner:
         )
         try:
             from .full_analysis import raw_maker_fill_probability
-            fill_probability = raw_maker_fill_probability(
+            raw_fill_probability = raw_maker_fill_probability(
                 recent_trade_volume=self._trade_volume.get(window.window_id, 0.0),
                 queue_ahead=queue,
                 min_order_size=quotes.min_order_size,
@@ -1413,22 +1820,50 @@ class PaperLiveRunner:
                 observation_seconds=max(
                     (now - window.candidate.window_start).total_seconds(), 1.0),
             )
+            fill_probability = (
+                self.calibrator.calibrate_fill_probability(raw_fill_probability)
+                if self.calibrator is not None else raw_fill_probability
+            )
         except Exception:
             fill_probability = 0.0
-        engine_a_cfg, engine_b_cfg = self._engine_configs()
+        engine_a_cfg, engine_b_cfg = self._selected_engine_configs()
         engine_a = EngineA(engine_a_cfg, fee_schedule=window.fee_schedule)
         engine_b = EngineB(engine_b_cfg, fee_schedule=window.fee_schedule)
+        probability_a = (
+            snapshot.midpoint if engine_a_cfg.ladder_step == "A0"
+            else snapshot.b1_probability_up
+        )
+        if snapshot.b1_probability_up is not None \
+                and snapshot.b1_z is not None:
+            probability_b = engine_b._tail_probability(
+                snapshot.b1_probability_up, snapshot.b1_z)[0]
+        else:
+            probability_b = None
+        calibration_a, context_a = self._calibration_for("A", probability_a)
+        calibration_b, context_b = self._calibration_for("B", probability_b)
         decision_a = engine_a.decide(
             snapshot, quotes, fill_probability=fill_probability,
-            calibration=calibration,
+            calibration=calibration_a,
         )
         decision_b = engine_b.decide(
-            snapshot, quotes, calibration=calibration,
+            snapshot, quotes, calibration=calibration_b,
             strike_agreement=agreement,
             active_order=bool(window.broker_for("B", "taker").active_orders),
         )
         self._last_decision_at = now
         self._latest_decisions = {"A": decision_a, "B": decision_b}
+        self._latest_calibration = {"A": context_a, "B": context_b}
+        history = self._window_calibration_history.setdefault(window.window_id, {})
+        for name, decision, probability, context in (
+            ("A", decision_a, probability_a, context_a),
+            ("B", decision_b, probability_b, context_b),
+        ):
+            history[name] = {
+                "bucket": context["bucket"],
+                "probability_up": (
+                    decision.probability_up
+                    if decision.probability_up is not None else probability),
+            }
         for name, decision in self._latest_decisions.items():
             self.store.record_prediction({
                 "prediction_id": decision.decision_id,
@@ -1513,6 +1948,11 @@ class PaperLiveRunner:
     def _settle_window(self, window: PaperLiveWindow, now: datetime) -> None:
         if window.outcome is None:
             return
+        if window.state is not WindowState.SETTLED:
+            window.state = WindowState.SETTLED
+        if window.transition_reason != "gamma_settlement":
+            self._persist_window(window, now, "gamma_settlement")
+        self._record_live_bucket(window)
         for engine in ("A", "B"):
             for role in ("maker", "taker"):
                 broker = window.broker_for(engine, role)
@@ -1644,6 +2084,8 @@ class PaperLiveRunner:
                 continue
             if not isinstance(event, dict):
                 continue
+            before_state = window.state
+            before_strike = window.price_to_beat
             metadata = event.get("eventMetadata")
             if isinstance(metadata, dict):
                 window.on_gamma_metadata(metadata, now)
@@ -1655,6 +2097,13 @@ class PaperLiveRunner:
                 self._ensure_tracker(now)
             if window.outcome is not None:
                 self._settle_window(window, now)
+            if before_state is not WindowState.SETTLED \
+                    and window.state is WindowState.SETTLED:
+                # _settle_window recorded the gamma_settlement transition.
+                pass
+            elif window.price_to_beat != before_strike \
+                    or isinstance(metadata, dict):
+                self._persist_window(window, now, "gamma_metadata_update")
 
     # --------------------------------------------------------------- status
     def _record_gap(self, source: str, kind: str, detail: str,
@@ -1679,6 +2128,7 @@ class PaperLiveRunner:
                     "reasons": list(decision.reasons),
                     "gates": dict(decision.gates),
                     "token_id": decision.token_id,
+                    "calibration": dict(self._latest_calibration.get(engine, {})),
                 },
             ))
         except Exception:
@@ -1717,6 +2167,7 @@ class PaperLiveRunner:
                 "markout_settlement": self._markout_average(name, "settlement"),
                 "active_orders": len(broker.active_orders) if broker else 0,
                 "queue_ahead": active_order.queue_ahead if active_order else 0.0,
+                "calibration": dict(self._latest_calibration.get(name, {})),
             }
         return {
             "timestamp": format_utc(now),
@@ -1743,6 +2194,16 @@ class PaperLiveRunner:
                 "proxy TWAP is model input only and never settles",
                 f"recorder pid {recorder.pid} alive={recorder.alive} (read-only)",
             ],
+            "calibration": {
+                "mode": self.config.calibration_mode,
+                "source": (
+                    self.calibrator.calibration_source
+                    if self.calibrator is not None else None),
+                "artifact_sha256": (
+                    self.calibrator.artifact_sha256
+                    if self.calibrator is not None else None),
+                "live_bucket_stats": self._live_bucket_snapshot(),
+            },
             "engines": engines,
             "sources": {
                 "polymarket": (

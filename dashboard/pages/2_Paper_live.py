@@ -132,6 +132,22 @@ def live_tab() -> None:
             st.write("Decision:", detail.get("action") or detail.get("decision") or "-")
             reasons = detail.get("reasons") or []
             st.write("NO_TRADE reasons:", ", ".join(str(x) for x in reasons) or "-")
+            calibration = detail.get("calibration") or {}
+            if calibration:
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Cal source", str(calibration.get("source") or "live_warmup"))
+                c2.metric("Bucket", str(calibration.get("bucket")))
+                c3.metric(
+                    "Frozen N / wins",
+                    f"{calibration.get('frozen_observations', 0)} / "
+                    f"{calibration.get('frozen_wins', 0)}",
+                )
+                st.caption(
+                    "Wilson lower bound: "
+                    f"{calibration.get('lower_bound')} | live bucket N / wins: "
+                    f"{calibration.get('live_bucket_observations', 0)} / "
+                    f"{calibration.get('live_bucket_wins', 0)}"
+                )
             st.json(detail.get("gates") or {})
 
     st.subheader("Recent predictions")

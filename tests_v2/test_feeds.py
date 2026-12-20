@@ -4,6 +4,8 @@ import asyncio
 import json
 from datetime import timedelta
 
+import pytest
+
 from crossedge_v2.feeds import FeedClient
 from crossedge_v2.timeutil import parse_utc
 
@@ -146,3 +148,58 @@ def test_feed_client_stall_is_logged_and_stop_is_honoured():
     assert connector.attempts == 1
     assert gaps and gaps[0][0] == "stall"
     assert "0.01" in gaps[0][1] or "stall" in gaps[0][1].lower()
+
+
+def test_feed_client_keepalive_is_configurable_and_forwarded(monkeypatch):
+    import sys
+    import types
+
+    calls = []
+
+    class FakeWebsockets:
+        @staticmethod
+        def connect(url, **kwargs):
+            calls.append((url, kwargs))
+            if kwargs.get("close_timeout") == 5:
+                raise TypeError("unexpected keyword close_timeout")
+            return "connection-handle"
+
+    monkeypatch.setitem(sys.modules, "websockets",
+                        types.SimpleNamespace(connect=FakeWebsockets.connect))
+
+    async def on_message(payload, received, flags):
+        return None
+
+    client = FeedClient(
+        "polymarket", "wss://example.invalid/market",
+        on_message=on_message, ping_interval=12.5, ping_timeout=7.5,
+    )
+    assert client.ping_interval == 12.5 and client.ping_timeout == 7.5
+    assert client.connect(client.url) == "connection-handle"
+    assert len(calls) == 2
+    assert calls[0][1]["ping_interval"] == 12.5
+    assert calls[0][1]["ping_timeout"] == 7.5
+    assert calls[0][1]["max_size"] == 8 * 1024 * 1024
+    # Older websockets releases receive the retry without close_timeout.
+    assert calls[1][1]["ping_interval"] == 12.5
+    assert calls[1][1]["ping_timeout"] == 7.5
+    assert calls[1][1]["max_size"] == 8 * 1024 * 1024
+    assert "close_timeout" not in calls[1][1]
+
+    for bad in (
+        {"ping_interval": 0.0},
+        {"ping_interval": -1.0},
+        {"ping_interval": float("inf")},
+        {"ping_timeout": 0.0},
+        {"ping_timeout": -5.0},
+        {"ping_interval": True},
+    ):
+        with pytest.raises(ValueError):
+            FeedClient("polymarket", "wss://example.invalid/market",
+                       on_message=on_message, **bad)
+
+    disabled = FeedClient(
+        "polymarket", "wss://example.invalid/market",
+        on_message=on_message, ping_interval=None, ping_timeout=None,
+    )
+    assert disabled.ping_interval is None and disabled.ping_timeout is None

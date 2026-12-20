@@ -1,0 +1,73 @@
+{
+  "calibration_source": "validation_2026-09-18",
+  "confidence": 0.95,
+  "engine_a": {
+    "bucket_observations": [
+      197,
+      53,
+      31,
+      59,
+      196
+    ],
+    "bucket_wins": [
+      10,
+      12,
+      14,
+      38,
+      174
+    ],
+    "ladder_step": "A0",
+    "row_count": 536
+  },
+  "engine_b": {
+    "bucket_observations": [
+      291,
+      37,
+      31,
+      36,
+      141
+    ],
+    "bucket_wins": [
+      75,
+      10,
+      11,
+      25,
+      127
+    ],
+    "row_count": 536,
+    "selected_variant": "volatility_multiplier_1.5",
+    "variant": {
+      "df": 6.0,
+      "multiplier": 1.5,
+      "tail_mode": "volatility_multiplier"
+    }
+  },
+  "excluded_final_test_dates": [
+    "2026-09-19"
+  ],
+  "fill_probability": {
+    "calibrated_brier": 0.15669654340364597,
+    "count": 536,
+    "intercept": -195.97637909689536,
+    "raw_brier": 0.7591908339422239,
+    "slope": 9.424530904917793
+  },
+  "fitted_dates": [
+    "2026-09-15",
+    "2026-09-16",
+    "2026-09-17",
+    "2026-09-18"
+  ],
+  "holdout_used": false,
+  "min_observations": 100,
+  "probability_bins": 5,
+  "schema_version": 1,
+  "train_dates": [
+    "2026-09-15",
+    "2026-09-16",
+    "2026-09-17"
+  ],
+  "validation_dates": [
+    "2026-09-18"
+  ]
+}
