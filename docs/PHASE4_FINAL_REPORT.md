@@ -44,4 +44,4 @@ No change was made to `min_observations=100`, the central-bucket `calibration_sa
 - Static paper-only guard: `PYTHONPATH=src .venv/bin/python -m pytest -q tests_v2/test_no_live_trading.py` → **2 passed**.
 - No new Phase 4 code or result files were committed.
 - This closure adds only documentation: this status note and the `ISSUE-009` resolution.
-- Background `paper_live` and recorder process shutdown is performed separately after this note is committed.
+- Background process shutdown and final exit verification are recorded in `docs/PHASE4_CLOSEOUT.md`.
